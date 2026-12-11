@@ -1,8 +1,22 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, QueryFailedError, Repository } from 'typeorm';
+import {
+  Ambulance,
+  AmbulanceStatus,
+} from '../ambulance/entities/ambulance.entity';
+import {
+  resolveNextBookingStatus,
+  selectBestAmbulance,
+  shouldReleaseAmbulanceOnStatus,
+} from './domain/dispatch-rules';
 import { CreateBookingDto } from './dto/create-booking.dto';
 import { ListBookingsQueryDto } from './dto/list-bookings-query.dto';
+import { UpdateBookingStatusDto } from './dto/update-booking-status.dto';
 import { BookingStatusHistory } from './entities/booking-status-history.entity';
 import { Booking, BookingStatus } from './entities/booking.entity';
 
@@ -16,6 +30,14 @@ export interface PaginationMeta {
 export interface PaginatedBookingsResponse {
   data: Booking[];
   meta: PaginationMeta;
+}
+
+function isUniqueConstraintViolation(error: unknown): boolean {
+  if (!(error instanceof QueryFailedError)) {
+    return false;
+  }
+  const driverError = error.driverError as { code?: string } | undefined;
+  return driverError?.code === '23505';
 }
 
 @Injectable()
@@ -118,5 +140,132 @@ export class BookingService {
     }
 
     return booking;
+  }
+
+  async assign(id: string): Promise<Booking> {
+    try {
+      await this.dataSource.transaction(async (manager) => {
+        const bookingRepo = manager.getRepository(Booking);
+        const ambulanceRepo = manager.getRepository(Ambulance);
+        const historyRepo = manager.getRepository(BookingStatusHistory);
+
+        const booking = await bookingRepo
+          .createQueryBuilder('booking')
+          .setLock('pessimistic_write')
+          .where('booking.id = :id', { id })
+          .getOne();
+
+        if (!booking) {
+          throw new NotFoundException(`Booking with id "${id}" not found`);
+        }
+
+        if (booking.status !== BookingStatus.REQUESTED) {
+          throw new ConflictException(
+            `Booking is currently "${booking.status}" and cannot be assigned`,
+          );
+        }
+
+        const availableAmbulances = await ambulanceRepo
+          .createQueryBuilder('ambulance')
+          .setLock('pessimistic_write')
+          .where('ambulance.status = :status', {
+            status: AmbulanceStatus.AVAILABLE,
+          })
+          .orderBy('ambulance.id', 'ASC')
+          .getMany();
+
+        const selection = selectBestAmbulance(
+          availableAmbulances,
+          booking.priority,
+          booking.pickupLat,
+          booking.pickupLng,
+        );
+
+        if (!selection) {
+          throw new ConflictException('No available ambulances at the moment');
+        }
+
+        selection.ambulance.status = AmbulanceStatus.BUSY;
+        await ambulanceRepo.save(selection.ambulance);
+
+        booking.status = BookingStatus.ASSIGNED;
+        booking.assignedAmbulanceId = selection.ambulance.id;
+        booking.etaMinutes = selection.etaMinutes;
+        await bookingRepo.save(booking);
+
+        const historyEntry = historyRepo.create({
+          bookingId: booking.id,
+          fromStatus: BookingStatus.REQUESTED,
+          toStatus: BookingStatus.ASSIGNED,
+        });
+        await historyRepo.save(historyEntry);
+      });
+    } catch (error: unknown) {
+      if (isUniqueConstraintViolation(error)) {
+        throw new ConflictException(
+          'Ambulance was concurrently assigned to another booking',
+        );
+      }
+      throw error;
+    }
+
+    return this.findOne(id);
+  }
+
+  async updateStatus(
+    id: string,
+    updateBookingStatusDto: UpdateBookingStatusDto,
+  ): Promise<Booking> {
+    await this.dataSource.transaction(async (manager) => {
+      const bookingRepo = manager.getRepository(Booking);
+      const ambulanceRepo = manager.getRepository(Ambulance);
+      const historyRepo = manager.getRepository(BookingStatusHistory);
+
+      const booking = await bookingRepo
+        .createQueryBuilder('booking')
+        .setLock('pessimistic_write')
+        .where('booking.id = :id', { id })
+        .getOne();
+
+      if (!booking) {
+        throw new NotFoundException(`Booking with id "${id}" not found`);
+      }
+
+      const previousStatus = booking.status;
+      const nextStatus = resolveNextBookingStatus(
+        previousStatus,
+        updateBookingStatusDto.status,
+      );
+
+      booking.status = nextStatus;
+      await bookingRepo.save(booking);
+
+      const historyEntry = historyRepo.create({
+        bookingId: booking.id,
+        fromStatus: previousStatus,
+        toStatus: nextStatus,
+      });
+      await historyRepo.save(historyEntry);
+
+      if (
+        shouldReleaseAmbulanceOnStatus(nextStatus) &&
+        booking.assignedAmbulanceId !== null
+      ) {
+        const ambulance = await ambulanceRepo
+          .createQueryBuilder('ambulance')
+          .setLock('pessimistic_write')
+          .where('ambulance.id = :ambulanceId', {
+            ambulanceId: booking.assignedAmbulanceId,
+          })
+          .getOne();
+
+        if (ambulance) {
+          ambulance.status = AmbulanceStatus.AVAILABLE;
+          await ambulanceRepo.save(ambulance);
+        }
+      }
+    });
+
+    return this.findOne(id);
   }
 }
