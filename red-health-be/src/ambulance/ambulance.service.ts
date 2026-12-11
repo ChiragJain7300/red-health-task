@@ -1,28 +1,20 @@
 import { Injectable } from '@nestjs/common';
-import { CreateAmbulanceDto } from './dto/create-ambulance.dto';
-import { UpdateAmbulanceDto } from './dto/update-ambulance.dto';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Ambulance } from './entities/ambulance.entity';
 
 @Injectable()
 export class AmbulanceService {
-  create(createAmbulanceDto: CreateAmbulanceDto) {
-    void createAmbulanceDto;
-    return 'This action adds a new ambulance';
-  }
+  constructor(
+    @InjectRepository(Ambulance)
+    private readonly ambulanceRepo: Repository<Ambulance>,
+  ) {}
 
-  findAll() {
-    return 'This action returns all ambulance';
-  }
-
-  findOne(id: number) {
-    return `This action returns a #${id} ambulance`;
-  }
-
-  update(id: number, updateAmbulanceDto: UpdateAmbulanceDto) {
-    void updateAmbulanceDto;
-    return `This action updates a #${id} ambulance`;
-  }
-
-  remove(id: number) {
-    return `This action removes a #${id} ambulance`;
+  async findAll(): Promise<Ambulance[]> {
+    return this.ambulanceRepo.find({
+      order: {
+        vehicleNumber: 'ASC',
+      },
+    });
   }
 }

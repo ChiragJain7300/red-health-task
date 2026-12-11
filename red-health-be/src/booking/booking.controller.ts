@@ -1,42 +1,74 @@
 import {
+  Body,
   Controller,
   Get,
-  Post,
-  Body,
-  Patch,
   Param,
-  Delete,
+  ParseUUIDPipe,
+  Post,
+  Query,
 } from '@nestjs/common';
-import { BookingService } from './booking.service';
+import {
+  ApiBadRequestResponse,
+  ApiCreatedResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiTags,
+} from '@nestjs/swagger';
+import { BookingService, PaginatedBookingsResponse } from './booking.service';
 import { CreateBookingDto } from './dto/create-booking.dto';
-import { UpdateBookingDto } from './dto/update-booking.dto';
+import { ListBookingsQueryDto } from './dto/list-bookings-query.dto';
+import { Booking } from './entities/booking.entity';
 
-@Controller('booking')
+@ApiTags('bookings')
+@Controller('bookings')
 export class BookingController {
   constructor(private readonly bookingService: BookingService) {}
 
   @Post()
-  create(@Body() createBookingDto: CreateBookingDto) {
+  @ApiOperation({ summary: 'Create a new ambulance booking' })
+  @ApiCreatedResponse({
+    description: 'Booking created in requested status with initial history',
+  })
+  @ApiBadRequestResponse({
+    description: 'Invalid booking input payload',
+  })
+  create(@Body() createBookingDto: CreateBookingDto): Promise<Booking> {
     return this.bookingService.create(createBookingDto);
   }
 
   @Get()
-  findAll() {
-    return this.bookingService.findAll();
+  @ApiOperation({
+    summary: 'List bookings with optional status/priority filters and paging',
+  })
+  @ApiOkResponse({
+    description: 'Paginated list of bookings ordered with critical first',
+  })
+  @ApiBadRequestResponse({
+    description: 'Invalid query filter or pagination parameter',
+  })
+  findAll(
+    @Query() query: ListBookingsQueryDto,
+  ): Promise<PaginatedBookingsResponse> {
+    return this.bookingService.findAll(query);
   }
 
   @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.bookingService.findOne(+id);
-  }
-
-  @Patch(':id')
-  update(@Param('id') id: string, @Body() updateBookingDto: UpdateBookingDto) {
-    return this.bookingService.update(+id, updateBookingDto);
-  }
-
-  @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.bookingService.remove(+id);
+  @ApiOperation({
+    summary: 'Get a single booking with assigned ambulance and status history',
+  })
+  @ApiParam({
+    name: 'id',
+    description: 'Booking UUID',
+    format: 'uuid',
+  })
+  @ApiOkResponse({
+    description: 'Booking details with ordered status history',
+  })
+  @ApiBadRequestResponse({ description: 'Invalid booking UUID' })
+  @ApiNotFoundResponse({ description: 'Booking not found' })
+  findOne(@Param('id', ParseUUIDPipe) id: string): Promise<Booking> {
+    return this.bookingService.findOne(id);
   }
 }
