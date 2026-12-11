@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
+import { NOTIFICATION_QUEUE } from '../notifications/notification-queue.port';
 import { BookingController } from './booking.controller';
 import { BookingService } from './booking.service';
 import { Booking } from './entities/booking.entity';
@@ -24,6 +25,13 @@ describe('BookingController', () => {
           provide: DataSource,
           useValue: {
             transaction: jest.fn(),
+          },
+        },
+        {
+          provide: NOTIFICATION_QUEUE,
+          useValue: {
+            publish: jest.fn(),
+            subscribe: jest.fn(),
           },
         },
       ],

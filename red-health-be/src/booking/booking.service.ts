@@ -1,6 +1,8 @@
 import {
   ConflictException,
+  Inject,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -9,6 +11,16 @@ import {
   Ambulance,
   AmbulanceStatus,
 } from '../ambulance/entities/ambulance.entity';
+import {
+  BookingAssignedEvent,
+  BookingCompletedEvent,
+  NotificationEvent,
+  NotificationEventType,
+} from '../notifications/notification-events';
+import {
+  NOTIFICATION_QUEUE,
+  type NotificationQueue,
+} from '../notifications/notification-queue.port';
 import {
   resolveNextBookingStatus,
   selectBestAmbulance,
@@ -42,10 +54,14 @@ function isUniqueConstraintViolation(error: unknown): boolean {
 
 @Injectable()
 export class BookingService {
+  private readonly logger = new Logger(BookingService.name);
+
   constructor(
     @InjectRepository(Booking)
     private readonly bookingRepo: Repository<Booking>,
     private readonly dataSource: DataSource,
+    @Inject(NOTIFICATION_QUEUE)
+    private readonly notificationQueue: NotificationQueue,
   ) {}
 
   async create(createBookingDto: CreateBookingDto): Promise<Booking> {
@@ -143,8 +159,10 @@ export class BookingService {
   }
 
   async assign(id: string): Promise<Booking> {
+    let assignedEvent: BookingAssignedEvent | null = null;
+
     try {
-      await this.dataSource.transaction(async (manager) => {
+      assignedEvent = await this.dataSource.transaction(async (manager) => {
         const bookingRepo = manager.getRepository(Booking);
         const ambulanceRepo = manager.getRepository(Ambulance);
         const historyRepo = manager.getRepository(BookingStatusHistory);
@@ -199,6 +217,19 @@ export class BookingService {
           toStatus: BookingStatus.ASSIGNED,
         });
         await historyRepo.save(historyEntry);
+
+        return {
+          type: NotificationEventType.BOOKING_ASSIGNED,
+          bookingId: booking.id,
+          patientName: booking.patientName,
+          phone: booking.phone,
+          priority: booking.priority,
+          destinationHospital: booking.destinationHospital,
+          ambulanceVehicleNumber: selection.ambulance.vehicleNumber,
+          ambulanceType: selection.ambulance.type,
+          etaMinutes: booking.etaMinutes,
+          occurredAt: new Date().toISOString(),
+        };
       });
     } catch (error: unknown) {
       if (isUniqueConstraintViolation(error)) {
@@ -209,6 +240,7 @@ export class BookingService {
       throw error;
     }
 
+    await this.publishNotificationSafely(assignedEvent);
     return this.findOne(id);
   }
 
@@ -216,56 +248,92 @@ export class BookingService {
     id: string,
     updateBookingStatusDto: UpdateBookingStatusDto,
   ): Promise<Booking> {
-    await this.dataSource.transaction(async (manager) => {
-      const bookingRepo = manager.getRepository(Booking);
-      const ambulanceRepo = manager.getRepository(Ambulance);
-      const historyRepo = manager.getRepository(BookingStatusHistory);
+    const completedEvent: BookingCompletedEvent | null =
+      await this.dataSource.transaction(async (manager) => {
+        const bookingRepo = manager.getRepository(Booking);
+        const ambulanceRepo = manager.getRepository(Ambulance);
+        const historyRepo = manager.getRepository(BookingStatusHistory);
 
-      const booking = await bookingRepo
-        .createQueryBuilder('booking')
-        .setLock('pessimistic_write')
-        .where('booking.id = :id', { id })
-        .getOne();
-
-      if (!booking) {
-        throw new NotFoundException(`Booking with id "${id}" not found`);
-      }
-
-      const previousStatus = booking.status;
-      const nextStatus = resolveNextBookingStatus(
-        previousStatus,
-        updateBookingStatusDto.status,
-      );
-
-      booking.status = nextStatus;
-      await bookingRepo.save(booking);
-
-      const historyEntry = historyRepo.create({
-        bookingId: booking.id,
-        fromStatus: previousStatus,
-        toStatus: nextStatus,
-      });
-      await historyRepo.save(historyEntry);
-
-      if (
-        shouldReleaseAmbulanceOnStatus(nextStatus) &&
-        booking.assignedAmbulanceId !== null
-      ) {
-        const ambulance = await ambulanceRepo
-          .createQueryBuilder('ambulance')
+        const booking = await bookingRepo
+          .createQueryBuilder('booking')
           .setLock('pessimistic_write')
-          .where('ambulance.id = :ambulanceId', {
-            ambulanceId: booking.assignedAmbulanceId,
-          })
+          .where('booking.id = :id', { id })
           .getOne();
 
-        if (ambulance) {
-          ambulance.status = AmbulanceStatus.AVAILABLE;
-          await ambulanceRepo.save(ambulance);
+        if (!booking) {
+          throw new NotFoundException(`Booking with id "${id}" not found`);
         }
-      }
-    });
 
+        const previousStatus = booking.status;
+        const nextStatus = resolveNextBookingStatus(
+          previousStatus,
+          updateBookingStatusDto.status,
+        );
+
+        booking.status = nextStatus;
+        await bookingRepo.save(booking);
+
+        const historyEntry = historyRepo.create({
+          bookingId: booking.id,
+          fromStatus: previousStatus,
+          toStatus: nextStatus,
+        });
+        await historyRepo.save(historyEntry);
+
+        let ambulanceVehicleNumber: string | null = null;
+
+        if (
+          shouldReleaseAmbulanceOnStatus(nextStatus) &&
+          booking.assignedAmbulanceId !== null
+        ) {
+          const ambulance = await ambulanceRepo
+            .createQueryBuilder('ambulance')
+            .setLock('pessimistic_write')
+            .where('ambulance.id = :ambulanceId', {
+              ambulanceId: booking.assignedAmbulanceId,
+            })
+            .getOne();
+
+          if (ambulance) {
+            ambulanceVehicleNumber = ambulance.vehicleNumber;
+            ambulance.status = AmbulanceStatus.AVAILABLE;
+            await ambulanceRepo.save(ambulance);
+          }
+        }
+
+        if (nextStatus === BookingStatus.COMPLETED) {
+          return {
+            type: NotificationEventType.BOOKING_COMPLETED,
+            bookingId: booking.id,
+            patientName: booking.patientName,
+            phone: booking.phone,
+            destinationHospital: booking.destinationHospital,
+            ambulanceVehicleNumber,
+            occurredAt: new Date().toISOString(),
+          };
+        }
+
+        return null;
+      });
+
+    await this.publishNotificationSafely(completedEvent);
     return this.findOne(id);
+  }
+
+  private async publishNotificationSafely(
+    event: NotificationEvent | null,
+  ): Promise<void> {
+    if (!event) {
+      return;
+    }
+
+    try {
+      await this.notificationQueue.publish(event);
+    } catch (error: unknown) {
+      this.logger.error(
+        `Failed to publish notification event ${event.type} for booking ${event.bookingId}`,
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
   }
 }

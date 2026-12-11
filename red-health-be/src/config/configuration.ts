@@ -5,6 +5,9 @@ export interface AppConfig {
   databaseUrl: string;
   dbSsl: boolean;
   queueDriver: 'memory' | 'sqs';
+  awsRegion: string;
+  sqsEndpoint?: string;
+  sqsQueueUrl?: string;
 }
 
 export default (): AppConfig => ({
@@ -17,4 +20,7 @@ export default (): AppConfig => ({
     'postgresql://postgres:postgres@localhost:5432/rapiddispatch',
   dbSsl: process.env.DB_SSL === 'true',
   queueDriver: process.env.QUEUE_DRIVER === 'sqs' ? 'sqs' : 'memory',
+  awsRegion: process.env.AWS_REGION ?? 'ap-south-1',
+  sqsEndpoint: process.env.SQS_ENDPOINT || undefined,
+  sqsQueueUrl: process.env.SQS_QUEUE_URL || undefined,
 });

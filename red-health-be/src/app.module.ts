@@ -7,6 +7,7 @@ import { AppService } from './app.service';
 import { BookingModule } from './booking/booking.module';
 import configuration from './config/configuration';
 import { getDatabaseConfig } from './config/database';
+import { NotificationsModule } from './notifications/notifications.module';
 
 @Module({
   imports: [
@@ -22,6 +23,7 @@ import { getDatabaseConfig } from './config/database';
         autoLoadEntities: true,
       }),
     }),
+    NotificationsModule,
     AmbulanceModule,
     BookingModule,
   ],
