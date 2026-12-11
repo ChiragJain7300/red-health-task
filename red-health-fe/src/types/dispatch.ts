@@ -60,6 +60,13 @@ export interface PaginatedBookingsResponse {
   meta: PaginationMeta;
 }
 
+export interface DailyBookingSummary {
+  date: string;
+  totalToday: number;
+  countsByStatus: Record<BookingStatus, number>;
+  averageMinutesToPickup: number | null;
+}
+
 export interface CreateBookingPayload {
   patientName: string;
   phone: string;

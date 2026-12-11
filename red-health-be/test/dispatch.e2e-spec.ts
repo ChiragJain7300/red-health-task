@@ -255,6 +255,18 @@ describe('RapidDispatch API & Concurrent Dispatch (e2e)', () => {
       );
       expect(completed.statusHistory).toHaveLength(6);
 
+      const summaryRes = await request(app.getHttpServer())
+        .get('/bookings/summary')
+        .expect(200);
+      const summary = summaryRes.body as {
+        totalToday: number;
+        countsByStatus: Record<BookingStatus, number>;
+        averageMinutesToPickup: number | null;
+      };
+      expect(summary.totalToday).toBe(1);
+      expect(summary.countsByStatus[BookingStatus.COMPLETED]).toBe(1);
+      expect(summary.averageMinutesToPickup).toBeGreaterThanOrEqual(0);
+
       // Allow async in-memory queue to flush
       await new Promise((resolve) => setImmediate(resolve));
       await new Promise((resolve) => setImmediate(resolve));

@@ -44,6 +44,13 @@ export interface PaginatedBookingsResponse {
   meta: PaginationMeta;
 }
 
+export interface DailyBookingSummary {
+  date: string;
+  totalToday: number;
+  countsByStatus: Record<BookingStatus, number>;
+  averageMinutesToPickup: number | null;
+}
+
 function isUniqueConstraintViolation(error: unknown): boolean {
   if (!(error instanceof QueryFailedError)) {
     return false;
@@ -134,6 +141,75 @@ export class BookingService {
         limit,
         totalPages: total === 0 ? 0 : Math.ceil(total / limit),
       },
+    };
+  }
+
+  async getDailySummary(): Promise<DailyBookingSummary> {
+    const now = new Date();
+    const startOfDay = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
+    );
+
+    const statusRows = await this.bookingRepo
+      .createQueryBuilder('booking')
+      .select('booking.status', 'status')
+      .addSelect('COUNT(*)', 'count')
+      .where('booking.createdAt >= :startOfDay', { startOfDay })
+      .groupBy('booking.status')
+      .getRawMany<{ status: BookingStatus; count: string }>();
+
+    const countsByStatus: Record<BookingStatus, number> = {
+      [BookingStatus.REQUESTED]: 0,
+      [BookingStatus.ASSIGNED]: 0,
+      [BookingStatus.EN_ROUTE]: 0,
+      [BookingStatus.AT_PICKUP]: 0,
+      [BookingStatus.TO_HOSPITAL]: 0,
+      [BookingStatus.COMPLETED]: 0,
+      [BookingStatus.CANCELLED]: 0,
+    };
+
+    let totalToday = 0;
+    for (const row of statusRows) {
+      const parsedCount = parseInt(row.count, 10);
+      if (!Number.isNaN(parsedCount)) {
+        countsByStatus[row.status] = parsedCount;
+        totalToday += parsedCount;
+      }
+    }
+
+    const avgRow = await this.dataSource
+      .createQueryBuilder()
+      .select(
+        'AVG(EXTRACT(EPOCH FROM (pickup_h.changed_at - req_h.changed_at)) / 60.0)',
+        'avgMinutes',
+      )
+      .from('bookings', 'b')
+      .innerJoin(
+        'booking_status_history',
+        'req_h',
+        'req_h.booking_id = b.id AND req_h.to_status = :reqStatus',
+        { reqStatus: BookingStatus.REQUESTED },
+      )
+      .innerJoin(
+        'booking_status_history',
+        'pickup_h',
+        'pickup_h.booking_id = b.id AND pickup_h.to_status = :pickupStatus',
+        { pickupStatus: BookingStatus.AT_PICKUP },
+      )
+      .where('b.created_at >= :startOfDay', { startOfDay })
+      .getRawOne<{ avgMinutes: string | null }>();
+
+    const rawAvg = avgRow?.avgMinutes;
+    const averageMinutesToPickup =
+      rawAvg !== null && rawAvg !== undefined
+        ? Math.round(Number(rawAvg) * 10) / 10
+        : null;
+
+    return {
+      date: startOfDay.toISOString().slice(0, 10),
+      totalToday,
+      countsByStatus,
+      averageMinutesToPickup,
     };
   }
 

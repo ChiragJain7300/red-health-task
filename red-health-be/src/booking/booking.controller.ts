@@ -20,7 +20,11 @@ import {
   ApiParam,
   ApiTags,
 } from '@nestjs/swagger';
-import { BookingService, PaginatedBookingsResponse } from './booking.service';
+import {
+  BookingService,
+  DailyBookingSummary,
+  PaginatedBookingsResponse,
+} from './booking.service';
 import { CreateBookingDto } from './dto/create-booking.dto';
 import { ListBookingsQueryDto } from './dto/list-bookings-query.dto';
 import { UpdateBookingStatusDto } from './dto/update-booking-status.dto';
@@ -57,6 +61,18 @@ export class BookingController {
     @Query() query: ListBookingsQueryDto,
   ): Promise<PaginatedBookingsResponse> {
     return this.bookingService.findAll(query);
+  }
+
+  @Get('summary')
+  @ApiOperation({
+    summary:
+      'Get daily booking counts per status and average minutes from requested to at_pickup',
+  })
+  @ApiOkResponse({
+    description: 'Daily operational summary metrics',
+  })
+  getSummary(): Promise<DailyBookingSummary> {
+    return this.bookingService.getDailySummary();
   }
 
   @Get(':id')

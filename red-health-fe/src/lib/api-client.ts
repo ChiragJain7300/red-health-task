@@ -5,6 +5,7 @@ import type {
   BookingPriority,
   BookingStatus,
   CreateBookingPayload,
+  DailyBookingSummary,
   PaginatedBookingsResponse,
 } from '@/types/dispatch';
 
@@ -134,5 +135,10 @@ export async function updateBookingStatus(
 
 export async function fetchAmbulances(): Promise<Ambulance[]> {
   const response = await apiClient.get<Ambulance[]>('/ambulances');
+  return response.data;
+}
+
+export async function fetchBookingsSummary(): Promise<DailyBookingSummary> {
+  const response = await apiClient.get<DailyBookingSummary>('/bookings/summary');
   return response.data;
 }

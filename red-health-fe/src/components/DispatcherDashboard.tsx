@@ -6,6 +6,7 @@ import {
   extractApiError,
   fetchAmbulances,
   fetchBookings,
+  fetchBookingsSummary,
   updateBookingStatus,
 } from '@/lib/api-client';
 import {
@@ -14,6 +15,7 @@ import {
   Booking,
   BookingPriority,
   BookingStatus,
+  DailyBookingSummary,
   STATUS_LABELS,
 } from '@/types/dispatch';
 import { BookingCard } from './BookingCard';
@@ -43,6 +45,7 @@ function sortBookingsCriticalFirst(bookings: Booking[]): Booking[] {
 export function DispatcherDashboard() {
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [ambulances, setAmbulances] = useState<Ambulance[]>([]);
+  const [summary, setSummary] = useState<DailyBookingSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [pollingPaused, setPollingPaused] = useState(false);
@@ -68,12 +71,15 @@ export function DispatcherDashboard() {
     isFetchingRef.current = true;
 
     try {
-      const [bookingsResponse, ambulancesList] = await Promise.all([
-        fetchBookings({ page: 1, limit: 100 }),
-        fetchAmbulances(),
-      ]);
+      const [bookingsResponse, ambulancesList, summaryResponse] =
+        await Promise.all([
+          fetchBookings({ page: 1, limit: 100 }),
+          fetchAmbulances(),
+          fetchBookingsSummary(),
+        ]);
       setBookings(sortBookingsCriticalFirst(bookingsResponse.data));
       setAmbulances(ambulancesList);
+      setSummary(summaryResponse);
       setGlobalError(null);
       setLastSyncedAt(
         new Date().toLocaleTimeString([], {
@@ -348,7 +354,7 @@ export function DispatcherDashboard() {
 
         <section
           aria-label="Dispatch summary metrics"
-          className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4"
+          className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5"
         >
           <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
             <p className="text-xs font-medium text-slate-500">Active Trips</p>
@@ -376,6 +382,20 @@ export function DispatcherDashboard() {
             </p>
             <p className="mt-1 text-2xl font-bold text-emerald-800">
               {availableFleetCount}/{ambulances.length}
+            </p>
+          </div>
+          <div className="col-span-2 rounded-xl border border-blue-200 bg-blue-50/50 p-4 shadow-sm sm:col-span-1">
+            <p className="text-xs font-medium text-blue-900">
+              Avg Req → Pickup
+            </p>
+            <p className="mt-1 text-2xl font-bold text-blue-800">
+              {summary?.averageMinutesToPickup !== null &&
+              summary?.averageMinutesToPickup !== undefined
+                ? `${summary.averageMinutesToPickup}m`
+                : '—'}
+            </p>
+            <p className="mt-0.5 text-[11px] text-blue-700">
+              {summary ? `${summary.totalToday} today` : 'Today'}
             </p>
           </div>
         </section>
