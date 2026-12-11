@@ -21,8 +21,10 @@ import {
 import { BookingCard } from './BookingCard';
 import { CreateBookingForm } from './CreateBookingForm';
 import { FleetStatusPanel } from './FleetStatusPanel';
+import { ToastItem, ToastRegion } from './ToastRegion';
 
 const POLL_INTERVAL_MS = 3500;
+const TOAST_DURATION_MS = 5000;
 
 const PRIORITY_RANK: Record<BookingPriority, number> = {
   critical: 1,
@@ -51,7 +53,8 @@ export function DispatcherDashboard() {
   const [pollingPaused, setPollingPaused] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [globalError, setGlobalError] = useState<string | null>(null);
-  const [liveAnnouncement, setLiveAnnouncement] = useState<string>('');
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastTimersRef = useRef<Map<string, number>>(new Map());
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('active');
   const [priorityFilter, setPriorityFilter] = useState<PriorityFilter>('all');
@@ -124,11 +127,91 @@ export function DispatcherDashboard() {
     };
   }, [pollingPaused, loadDashboardData]);
 
+  const dismissToast = useCallback((id: string) => {
+    const existingTimer = toastTimersRef.current.get(id);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((toast) => toast.id !== id));
+  }, []);
+
+  const startToastTimer = useCallback(
+    (id: string) => {
+      const existingTimer = toastTimersRef.current.get(id);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+      }
+      const timerId = window.setTimeout(() => {
+        toastTimersRef.current.delete(id);
+        setToasts((prev) => prev.filter((toast) => toast.id !== id));
+      }, TOAST_DURATION_MS);
+      toastTimersRef.current.set(id, timerId);
+    },
+    [],
+  );
+
+  const pauseToastTimer = useCallback(
+    (id: string, paused: boolean) => {
+      if (paused) {
+        const existingTimer = toastTimersRef.current.get(id);
+        if (existingTimer !== undefined) {
+          window.clearTimeout(existingTimer);
+          toastTimersRef.current.delete(id);
+        }
+      } else {
+        startToastTimer(id);
+      }
+    },
+    [startToastTimer],
+  );
+
+  const addToast = useCallback(
+    (toast: Omit<ToastItem, 'id'>) => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      setToasts((prev) => [...prev.slice(-2), { id, ...toast }]);
+      startToastTimer(id);
+    },
+    [startToastTimer],
+  );
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      timers.forEach((timerId) => window.clearTimeout(timerId));
+      timers.clear();
+    };
+  }, []);
+
   const handleBookingCreated = (created: Booking) => {
     setBookings((prev) => sortBookingsCriticalFirst([created, ...prev]));
-    setLiveAnnouncement(
-      `Created ${created.priority} booking for ${created.patientName}.`,
-    );
+    const hiddenByStatus =
+      statusFilter !== 'all' &&
+      statusFilter !== 'active' &&
+      statusFilter !== created.status;
+    const hiddenByPriority =
+      priorityFilter !== 'all' && priorityFilter !== created.priority;
+
+    if (hiddenByStatus || hiddenByPriority) {
+      addToast({
+        tone: 'warning',
+        title: `Booking created for ${created.patientName}`,
+        description:
+          'It is currently hidden by your active filters on the dispatch board.',
+        actionLabel: 'Reset filters',
+        onAction: () => {
+          setStatusFilter('active');
+          setPriorityFilter('all');
+        },
+      });
+    } else {
+      addToast({
+        tone: 'success',
+        title: `Created ${created.priority} booking`,
+        description: `${created.patientName} → ${created.destinationHospital}`,
+      });
+    }
+
     void refreshAll();
   };
 
@@ -142,11 +225,13 @@ export function DispatcherDashboard() {
 
     try {
       const updated = await assignAmbulance(bookingId);
-      setLiveAnnouncement(
-        updated.assignedAmbulance
-          ? `Assigned ${updated.assignedAmbulance.vehicleNumber} (${updated.assignedAmbulance.type}) to ${updated.patientName}.`
-          : `Assigned ambulance to ${updated.patientName}.`,
-      );
+      addToast({
+        tone: 'success',
+        title: updated.assignedAmbulance
+          ? `Dispatched ${updated.assignedAmbulance.vehicleNumber} (${updated.assignedAmbulance.type})`
+          : 'Ambulance assigned',
+        description: `${updated.patientName}${updated.etaMinutes !== null ? ` · ETA ~${updated.etaMinutes} min` : ''} · Patient SMS queued`,
+      });
       await refreshAll();
     } catch (error: unknown) {
       const parsed = extractApiError(error);
@@ -169,9 +254,14 @@ export function DispatcherDashboard() {
 
     try {
       const updated = await updateBookingStatus(bookingId, nextStatus);
-      setLiveAnnouncement(
-        `Updated ${updated.patientName} to ${STATUS_LABELS[updated.status]}.`,
-      );
+      addToast({
+        tone: 'success',
+        title: `${updated.patientName} → ${STATUS_LABELS[updated.status]}`,
+        description:
+          updated.status === 'completed'
+            ? 'Ambulance released back to fleet · Completion SMS queued'
+            : undefined,
+      });
       await refreshAll();
     } catch (error: unknown) {
       const parsed = extractApiError(error);
@@ -191,7 +281,13 @@ export function DispatcherDashboard() {
 
     try {
       const updated = await updateBookingStatus(bookingId, 'cancelled');
-      setLiveAnnouncement(`Cancelled booking for ${updated.patientName}.`);
+      addToast({
+        tone: 'info',
+        title: `Cancelled booking for ${updated.patientName}`,
+        description: updated.assignedAmbulanceId
+          ? 'Assigned ambulance released back to available fleet.'
+          : undefined,
+      });
       await refreshAll();
     } catch (error: unknown) {
       const parsed = extractApiError(error);
@@ -323,12 +419,11 @@ export function DispatcherDashboard() {
         </div>
       </header>
 
-      <div
-        aria-live="polite"
-        className="sr-only"
-      >
-        {liveAnnouncement}
-      </div>
+      <ToastRegion
+        toasts={toasts}
+        onDismiss={dismissToast}
+        onPauseTimer={pauseToastTimer}
+      />
 
       <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
         {globalError ? (

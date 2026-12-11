@@ -9,3 +9,32 @@
   outline: 2px solid #b91c1c;
   outline-offset: 2px;
 }
+
+.toast-stack {
+  position: fixed;
+  inset: auto 1rem 1rem auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  max-width: calc(100vw - 2rem);
+  width: 24rem;
+  overflow: visible;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .toast-item {
+    animation: toast-enter 160ms ease-out;
+  }
+
+  @keyframes toast-enter {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+}

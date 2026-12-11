@@ -74,6 +74,15 @@ const STATUS_STYLES: Record<
   },
 };
 
+const LINEAR_STAGES: BookingStatus[] = [
+  'requested',
+  'assigned',
+  'en_route',
+  'at_pickup',
+  'to_hospital',
+  'completed',
+];
+
 function formatTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
@@ -100,12 +109,14 @@ export function BookingCard({
   const [historyItems, setHistoryItems] = useState<
     BookingStatusHistory[] | null
   >(booking.statusHistory ?? null);
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
 
   const priorityStyle = PRIORITY_STYLES[booking.priority];
   const statusStyle = STATUS_STYLES[booking.status];
   const nextStatus = NEXT_STATUS_MAP[booking.status];
   const isCancellable = CANCELLABLE_STATUSES.has(booking.status);
   const isBusy = busyAction !== null;
+  const stageIndex = LINEAR_STAGES.indexOf(booking.status);
 
   const toggleHistory = async () => {
     const nextOpen = !historyOpen;
@@ -190,6 +201,48 @@ export function BookingCard({
         </div>
       </dl>
 
+      {booking.status === 'cancelled' ? (
+        <div className="mt-3 rounded-lg bg-slate-100 px-3 py-1.5 text-[11px] font-medium text-slate-600">
+          Trip cancelled
+        </div>
+      ) : (
+        <div
+          aria-label={`Trip progress: step ${stageIndex + 1} of ${LINEAR_STAGES.length}, ${STATUS_LABELS[booking.status]}`}
+          className="mt-3"
+        >
+          <ol className="grid grid-cols-6 gap-1">
+            {LINEAR_STAGES.map((stage, index) => {
+              const isDone = index < stageIndex;
+              const isCurrent = index === stageIndex;
+              return (
+                <li key={stage} className="min-w-0">
+                  <div
+                    className={`h-1.5 rounded-full ${
+                      isDone
+                        ? 'bg-emerald-500'
+                        : isCurrent
+                          ? 'bg-blue-600'
+                          : 'bg-slate-200'
+                    }`}
+                  />
+                  <span
+                    className={`mt-1 block truncate text-[10px] ${
+                      isCurrent
+                        ? 'font-semibold text-slate-900'
+                        : isDone
+                          ? 'text-emerald-700'
+                          : 'text-slate-400'
+                    }`}
+                  >
+                    {STATUS_LABELS[stage]}
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+      )}
+
       {errorMessage ? (
         <div
           role="alert"
@@ -240,17 +293,44 @@ export function BookingCard({
           ) : null}
 
           {isCancellable ? (
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={() => {
-                void onCancel(booking.id);
-              }}
-              aria-label={`Cancel booking for ${booking.patientName}`}
-              className="min-h-9 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 transition hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {busyAction === 'cancel' ? 'Cancelling...' : 'Cancel'}
-            </button>
+            confirmingCancel ? (
+              <div className="flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2 py-1">
+                <span className="text-[11px] font-medium text-red-900">
+                  Cancel trip?
+                </span>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => {
+                    setConfirmingCancel(false);
+                    void onCancel(booking.id);
+                  }}
+                  aria-label={`Confirm cancel booking for ${booking.patientName}`}
+                  className="min-h-7 rounded-md bg-red-600 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {busyAction === 'cancel' ? 'Cancelling...' : 'Confirm'}
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => setConfirmingCancel(false)}
+                  aria-label={`Keep booking for ${booking.patientName}`}
+                  className="min-h-7 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+                >
+                  Keep
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => setConfirmingCancel(true)}
+                aria-label={`Cancel booking for ${booking.patientName}`}
+                className="min-h-9 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 transition hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {busyAction === 'cancel' ? 'Cancelling...' : 'Cancel'}
+              </button>
+            )
           ) : null}
         </div>
 
