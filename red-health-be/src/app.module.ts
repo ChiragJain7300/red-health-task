@@ -1,9 +1,11 @@
 import { Module } from '@nestjs/common';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { AmbulanceModule } from './ambulance/ambulance.module';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
-import { ConfigModule, ConfigService } from '@nestjs/config';
+import { BookingModule } from './booking/booking.module';
 import configuration from './config/configuration';
-import { TypeOrmModule } from '@nestjs/typeorm';
 import { getDatabaseConfig } from './config/database';
 
 @Module({
@@ -20,6 +22,8 @@ import { getDatabaseConfig } from './config/database';
         autoLoadEntities: true,
       }),
     }),
+    AmbulanceModule,
+    BookingModule,
   ],
   controllers: [AppController],
   providers: [AppService],
